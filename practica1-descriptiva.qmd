@@ -1,0 +1,617 @@
+---
+title: "Práctica 1: Manipulación de datos y estadística descriptiva con R"
+author: Angelo Santana
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-tools: true
+    embed-resources: true
+    df-print: tibble
+soluciones: true # Cambiar a false para ocultar las soluciones de los ejercicios
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+knitr::opts_chunk$set(fig.align = "center", fig.width = 7, fig.height = 4.2)
+```
+
+# Objetivos de la práctica {.unnumbered}
+
+-   Leer datos desde un fichero y **limpiarlos** (nombres de variables, codificaciones inconsistentes, datos faltantes, duplicados) con `tidyverse` y `janitor`.
+
+-   Manipular conjuntos de datos con los verbos de `dplyr`: `filter`, `select`, `mutate`, `arrange`, `group_by`, `summarise`.
+
+-   Conocer los **tipos de variables** estadísticas y la forma adecuada de resumir cada uno.
+
+-   Construir **tablas de frecuencias** y **tablas de contingencia** (`tabyl`, `adorn_*`) y presentarlas con calidad de publicación (`flextable`).
+
+-   Calcular e interpretar las **medidas descriptivas** de posición, dispersión y forma.
+
+-   Elaborar los **gráficos** básicos con `ggplot2`: diagramas de barras, histogramas, diagramas de caja, función de distribución empírica y diagramas de dispersión.
+
+Duración estimada: 2 horas.
+
+```{r}
+#| label: paquetes
+library(tidyverse)   # incluye readr, dplyr, tidyr, ggplot2, forcats...
+library(janitor)
+library(flextable)
+library(palmerpenguins)
+```
+
+::: callout-note
+Si algún paquete no está instalado, se instala una sola vez con `install.packages(c("tidyverse", "janitor", "flextable", "palmerpenguins"))`.
+:::
+
+# Población, muestra y variables
+
+En la Lección 1 vimos que la inferencia estadística trata de obtener conclusiones sobre una **población** a partir de una **muestra**. Antes de inferir nada es imprescindible **describir** la muestra: organizar los datos, resumirlos con unos pocos números y representarlos gráficamente. De eso se ocupa la **estadística descriptiva**.
+
+Los datos se organizan en una tabla en la que cada **fila** es un individuo (unidad de observación) y cada **columna** una **variable** (característica medida). En R esta estructura es el `data.frame`, o su versión moderna, el `tibble`.
+
+Las variables se clasifican en:
+
+| Tipo | Subtipo | Ejemplos | Tipo en R |
+|:-----|:--------|:---------|:----------|
+| **Cualitativa** (categórica) | Nominal | sexo, grupo, medio de transporte | `factor`, `character` |
+| | Ordinal | nivel de satisfacción, nivel de estudios | `factor` ordenado |
+| **Cuantitativa** (numérica) | Discreta | número de hijos, edad en años cumplidos | `integer`, `numeric` |
+| | Continua | nota, tiempo, temperatura | `numeric` (`double`) |
+
+El tipo de variable determina qué resúmenes y gráficos tienen sentido: no tiene sentido calcular la media del medio de transporte, ni hacer un histograma del sexo.
+
+# Lectura y limpieza de datos
+
+## Lectura
+
+El fichero `datos/encuesta_estudiantes.csv` recoge una encuesta realizada a estudiantes de una asignatura. Ha sido grabado a mano y, como ocurre a menudo en la práctica, **contiene errores**. Lo leemos con `read_csv()` (paquete `readr`):
+
+```{r}
+#| label: lectura
+encuesta_raw <- read_csv("datos/encuesta_estudiantes.csv")
+encuesta_raw
+glimpse(encuesta_raw)
+```
+
+Observemos varios problemas:
+
+1.  Los **nombres** de las columnas tienen espacios, tildes, paréntesis y signos de interrogación: hay que escribirlos entre comillas invertidas (`` `Edad (años)` ``), lo que resulta incómodo.
+2.  La columna `Observaciones` está **vacía**.
+3.  Las variables `Sexo` y `¿Trabaja?` están **codificadas de forma inconsistente**.
+4.  En las horas de estudio aparece el valor `-99`, que es un **código de dato faltante**.
+5.  Hay **filas duplicadas**.
+
+## Nombres de variables: `clean_names()`
+
+La función `clean_names()` de `janitor` convierte todos los nombres a un formato homogéneo (minúsculas, sin tildes ni símbolos, palabras separadas por `_`):
+
+```{r}
+#| label: clean-names
+encuesta <- encuesta_raw |> clean_names()
+names(encuesta)
+```
+
+Para elegir un nombre concreto se usa `rename(nuevo = viejo)`:
+
+```{r}
+#| label: rename
+encuesta <- encuesta |>
+  rename(id = id_estudiante, edad = edad_anos, horas = horas_de_estudio_semana,
+         nota = nota_final_0_10, satisfaccion = satisfaccion_con_la_asignatura,
+         tiempo = tiempo_desplazamiento_min, transporte = medio_de_transporte)
+names(encuesta)
+```
+
+## Filas y columnas vacías, duplicados
+
+```{r}
+#| label: vacias-duplicados
+encuesta <- encuesta |> remove_empty(which = c("rows", "cols"))
+encuesta |> get_dupes(id)   # filas con id repetido
+encuesta <- encuesta |> distinct()   # elimina filas idénticas
+nrow(encuesta)
+```
+
+## Recodificación
+
+Veamos cómo están codificadas las variables cualitativas con `tabyl()`, que construye tablas de frecuencias (lo veremos en detalle más adelante):
+
+```{r}
+#| label: ver-codigos
+encuesta |> tabyl(sexo)
+encuesta |> tabyl(trabaja)
+```
+
+Las recodificamos con `mutate()` y `case_when()`. Aprovechamos para convertir el código `-99` en `NA` (`na_if()`) y para declarar los factores, indicando el **orden** de los niveles de la variable ordinal:
+
+```{r}
+#| label: recodificar
+encuesta <- encuesta |>
+  mutate(
+    sexo = case_when(
+      str_to_lower(sexo) %in% c("mujer", "m") ~ "Mujer",
+      str_to_lower(sexo) %in% c("hombre", "h") ~ "Hombre"),
+    trabaja = if_else(str_to_lower(trabaja) %in% c("sí", "si"), "Sí", "No"),
+    horas = na_if(horas, -99),
+    across(c(sexo, grupo, trabaja, transporte), factor),
+    satisfaccion = factor(satisfaccion, ordered = TRUE,
+                          levels = c("Muy baja", "Baja", "Media", "Alta", "Muy alta"))
+  )
+glimpse(encuesta)
+```
+
+::: callout-important
+**Regla de oro:** nunca se modifican los datos originales a mano. Toda la limpieza se hace con código, de modo que el análisis sea **reproducible**: cualquiera puede repetir exactamente los pasos que nos llevaron de los datos brutos a los resultados.
+:::
+
+# Manipulación de datos con `dplyr`
+
+Los verbos básicos de `dplyr` se encadenan con el operador *pipe* `|>` (se lee "y a continuación"):
+
+| Verbo | Acción |
+|:------|:-------|
+| `filter()` | selecciona filas que cumplen una condición |
+| `select()` | selecciona columnas |
+| `mutate()` | crea o modifica columnas |
+| `arrange()` | ordena filas |
+| `group_by()` + `summarise()` | resume los datos por grupos |
+| `count()` | cuenta casos por grupos |
+
+```{r}
+#| label: dplyr
+# Estudiantes del grupo B que trabajan, ordenados por nota (de mayor a menor)
+encuesta |>
+  filter(grupo == "B", trabaja == "Sí") |>
+  select(id, sexo, horas, nota) |>
+  arrange(desc(nota))
+
+# Nueva variable: ¿ha aprobado?
+encuesta <- encuesta |>
+  mutate(aprobado = factor(if_else(nota >= 5, "Sí", "No")))
+
+# Nota media y número de estudiantes por grupo
+encuesta |>
+  group_by(grupo) |>
+  summarise(n = n(), nota_media = mean(nota, na.rm = TRUE))
+```
+
+::: callout-note
+La mayoría de funciones de resumen devuelven `NA` si hay algún dato faltante. El argumento `na.rm = TRUE` los elimina antes del cálculo. Conviene **saber siempre cuántos datos faltantes hay** en cada variable:
+
+```{r}
+#| label: faltantes
+encuesta |> summarise(across(everything(), ~ sum(is.na(.x))))
+```
+:::
+
+Dos funciones de `tidyr` que se usan con frecuencia para cambiar la forma de una tabla son `pivot_longer()` (de formato ancho a formato largo) y `pivot_wider()` (al revés). Por ejemplo, para dibujar en un mismo gráfico varias variables numéricas conviene ponerlas "en largo":
+
+```{r}
+#| label: pivot
+encuesta |>
+  select(id, horas, nota, tiempo) |>
+  pivot_longer(-id, names_to = "variable", values_to = "valor") |>
+  head()
+```
+
+# Variables cualitativas
+
+## Tablas de frecuencias
+
+Si una variable toma los valores (categorías) $c_1, \dots, c_k$ en una muestra de tamaño $n$, se definen:
+
+-   **Frecuencia absoluta** $n_i$: número de observaciones en la categoría $c_i$; $\sum_{i=1}^k n_i = n$.
+-   **Frecuencia relativa** $f_i = n_i/n$; $\sum_{i=1}^k f_i = 1$. Es el estimador natural de la probabilidad $p_i$ de la categoría $c_i$ en la población (Ley de los Grandes Números).
+-   Para variables **ordinales** (o cuantitativas discretas) tienen sentido las **frecuencias acumuladas** $N_i = \sum_{j\le i} n_j$ y $F_i = N_i / n$.
+
+`tabyl()` calcula frecuencias absolutas y relativas; las funciones `adorn_*()` le dan formato:
+
+```{r}
+#| label: tabyl-1
+encuesta |> tabyl(transporte)
+
+encuesta |>
+  tabyl(transporte) |>
+  arrange(desc(n)) |>
+  adorn_totals("row") |>
+  adorn_pct_formatting(digits = 1)
+```
+
+Para una variable ordinal añadimos las frecuencias acumuladas:
+
+```{r}
+#| label: tabyl-ordinal
+tabla_satisf <- encuesta |>
+  tabyl(satisfaccion) |>
+  mutate(n_acum = cumsum(n), pct_acum = cumsum(percent))
+tabla_satisf
+```
+
+## Tablas de contingencia
+
+Cuando cruzamos dos variables cualitativas obtenemos una **tabla de contingencia** (tabla de doble entrada). Los porcentajes pueden calcularse respecto al total, por filas o por columnas, y **cada elección responde a una pregunta distinta**:
+
+```{r}
+#| label: contingencia
+encuesta |> tabyl(trabaja, aprobado)
+
+# Porcentajes por filas: ¿qué porcentaje aprueba entre los que trabajan y entre los que no?
+encuesta |>
+  tabyl(trabaja, aprobado, show_na = FALSE) |>
+  adorn_totals(c("row", "col")) |>
+  adorn_percentages("row") |>
+  adorn_pct_formatting(digits = 1) |>
+  adorn_ns() |>
+  adorn_title("combined")
+```
+
+## Presentación de tablas con `flextable`
+
+Las salidas de consola no son adecuadas para un informe. El paquete `flextable` convierte cualquier `data.frame` en una tabla con formato, que se exporta igual a HTML, PDF y Word:
+
+```{r}
+#| label: flextable-1
+encuesta |>
+  tabyl(transporte) |>
+  arrange(desc(n)) |>
+  adorn_totals("row") |>
+  mutate(percent = 100 * percent) |>
+  flextable() |>
+  set_header_labels(transporte = "Medio de transporte", n = "Frecuencia", percent = "%") |>
+  colformat_double(j = "percent", digits = 1) |>
+  bold(i = ~ transporte == "Total") |>
+  theme_booktabs() |>
+  autofit()
+```
+
+Algunas funciones útiles de `flextable`: `set_header_labels()`, `colformat_double()`, `bold()`, `italic()`, `color()`, `bg()`, `align()`, `merge_v()`, `add_header_row()`, `set_caption()`, `theme_box()`, `theme_vanilla()`, `autofit()`. Para exportar una tabla a Word: `save_as_docx(tabla, path = "tabla.docx")`.
+
+## Gráficos para variables cualitativas
+
+El gráfico adecuado es el **diagrama de barras**. En `ggplot2` todo gráfico se construye por capas: datos (`data`), correspondencia entre variables y elementos estéticos (`aes`), y objetos geométricos (`geom_*`):
+
+```{r}
+#| label: barras
+#| fig-height: 3.5
+encuesta |>
+  ggplot(aes(x = fct_infreq(transporte))) +    # fct_infreq ordena por frecuencia
+  geom_bar(fill = "steelblue") +
+  labs(x = "Medio de transporte", y = "Frecuencia")
+```
+
+Para dos variables cualitativas, las barras apiladas al 100% muestran las distribuciones condicionadas:
+
+```{r}
+#| label: barras-apiladas
+#| fig-height: 3.5
+encuesta |>
+  filter(!is.na(aprobado)) |>
+  ggplot(aes(x = trabaja, fill = aprobado)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "¿Trabaja?", y = "Porcentaje", fill = "¿Aprueba?")
+```
+
+::: callout-note
+Los diagramas de sectores ("tartas") son muy populares pero se desaconsejan: el ojo humano compara longitudes mucho mejor que ángulos o áreas.
+:::
+
+# Variables cuantitativas
+
+Sea $x_1, x_2, \dots, x_n$ una muestra de una variable cuantitativa y $x_{(1)} \le x_{(2)} \le \dots \le x_{(n)}$ la muestra ordenada.
+
+## Medidas de posición
+
+-   **Media**: $\bar{x} = \frac{1}{n}\sum_{i=1}^n x_i$.
+-   **Mediana** $Me$: valor central de la muestra ordenada; deja a su izquierda (y a su derecha) la mitad de las observaciones.
+-   **Cuantil** de orden $p$, $Q_p$: valor que deja a su izquierda una proporción $p$ de las observaciones. Los **cuartiles** son $Q_1 = Q_{0.25}$, $Q_2 = Me$, $Q_3 = Q_{0.75}$; los **percentiles** son $P_k = Q_{k/100}$.
+-   **Moda**: valor (o intervalo) más frecuente.
+
+La media es muy sensible a valores extremos; la mediana y los cuantiles son **robustos**.
+
+::: callout-note
+Hay varias definiciones de cuantil muestral, que difieren en cómo se interpola entre observaciones (`quantile()` en R ofrece 9, argumento `type`). Por defecto R usa `type = 7`: $Q_p = x_{(j)} + g\,(x_{(j+1)} - x_{(j)})$, con $j = \lfloor h \rfloor$, $g = h - j$ y $h = (n-1)p + 1$. Para muestras grandes todas las definiciones dan prácticamente el mismo resultado.
+:::
+
+## Medidas de dispersión
+
+-   **Rango**: $x_{(n)} - x_{(1)}$.
+-   **Varianza** y **desviación típica**: $s^2 = \frac{1}{n-1}\sum_{i=1}^n (x_i - \bar x)^2$, $s = \sqrt{s^2}$. Recuérdese (Lección 2) que el divisor $n-1$ hace de $s^2$ un estimador **insesgado** de $\sigma^2$. Es la definición que usan `var()` y `sd()`.
+-   **Rango intercuartílico**: $RI = Q_3 - Q_1$ (robusto).
+-   **Desviación absoluta mediana**: $MAD = \text{mediana}\,|x_i - Me|$ (robusta). La función `mad()` de R la multiplica por $1.4826$ para que estime $\sigma$ en poblaciones normales.
+-   **Coeficiente de variación**: $CV = s/\bar{x}$ (adimensional; sólo para variables positivas).
+
+## Medidas de forma
+
+-   **Coeficiente de asimetría**: $g_1 = \dfrac{m_3}{m_2^{3/2}}$, donde $m_r = \frac{1}{n}\sum_{i=1}^n (x_i - \bar{x})^r$ es el momento central muestral de orden $r$. Si $g_1 > 0$ la distribución es asimétrica a la derecha (cola larga a la derecha); si $g_1 < 0$, a la izquierda.
+-   **Coeficiente de curtosis** (exceso): $g_2 = \dfrac{m_4}{m_2^{2}} - 3$. Vale aproximadamente 0 para datos normales; $g_2>0$ indica colas más pesadas que la normal.
+
+R base no incluye estas dos funciones (están en paquetes como `moments` o `e1071`), pero es inmediato programarlas:
+
+```{r}
+#| label: forma
+asimetria <- function(x, na.rm = TRUE) {
+  if (na.rm) x <- x[!is.na(x)]
+  m <- mean(x); mean((x - m)^3) / mean((x - m)^2)^(3/2)
+}
+curtosis <- function(x, na.rm = TRUE) {
+  if (na.rm) x <- x[!is.na(x)]
+  m <- mean(x); mean((x - m)^4) / mean((x - m)^2)^2 - 3
+}
+```
+
+## Cálculo en R
+
+```{r}
+#| label: resumen-cuanti
+summary(encuesta$tiempo)
+quantile(encuesta$tiempo, probs = c(0.1, 0.25, 0.5, 0.75, 0.9))
+
+encuesta |>
+  summarise(n = sum(!is.na(tiempo)),
+            media = mean(tiempo), mediana = median(tiempo),
+            sd = sd(tiempo), RI = IQR(tiempo), CV = sd / media,
+            asimetria = asimetria(tiempo), curtosis = curtosis(tiempo))
+```
+
+Los resúmenes **por grupos** se obtienen combinando `group_by()` y `summarise()`. Con `across()` aplicamos varias funciones a varias variables a la vez:
+
+```{r}
+#| label: resumen-grupos
+resumen_grupo <- encuesta |>
+  group_by(grupo) |>
+  summarise(n = n(),
+            across(c(horas, nota),
+                   list(media = ~ mean(.x, na.rm = TRUE), sd = ~ sd(.x, na.rm = TRUE)),
+                   .names = "{.col}_{.fn}"))
+resumen_grupo
+
+resumen_grupo |>
+  flextable() |>
+  set_header_labels(grupo = "Grupo", n = "n",
+                    horas_media = "Media", horas_sd = "D.T.",
+                    nota_media = "Media", nota_sd = "D.T.") |>
+  add_header_row(values = c("", "Horas de estudio", "Nota final"), colwidths = c(2, 2, 2)) |>
+  colformat_double(digits = 2) |>
+  align(align = "center", part = "all") |>
+  theme_box() |>
+  autofit()
+```
+
+## Tablas de frecuencias agrupadas en intervalos
+
+Para variables continuas se agrupan los valores en intervalos (clases) con `cut()`:
+
+```{r}
+#| label: intervalos
+encuesta |>
+  mutate(tiempo_int = cut(tiempo, breaks = seq(0, 100, by = 10), right = FALSE)) |>
+  tabyl(tiempo_int) |>
+  mutate(pct_acum = cumsum(percent)) |>
+  adorn_pct_formatting(digits = 1, rounding = "half up", affix_sign = TRUE, percent, pct_acum)
+```
+
+## Gráficos para variables cuantitativas
+
+**Histograma.** Es la versión gráfica de la tabla anterior. Si se dibuja en escala de densidad (área total igual a 1) puede compararse con una densidad teórica:
+
+```{r}
+#| label: histograma
+encuesta |>
+  ggplot(aes(x = tiempo)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 5, boundary = 0,
+                 fill = "steelblue", color = "white") +
+  geom_density(color = "firebrick", linewidth = 0.8) +
+  labs(x = "Tiempo de desplazamiento (min)", y = "Densidad")
+```
+
+**Diagrama de caja** (*boxplot*). Representa $Q_1$, $Me$ y $Q_3$ (la caja), y unos "bigotes" que llegan hasta la observación más extrema dentro de los límites $Q_1 - 1.5\,RI$ y $Q_3 + 1.5\,RI$. Los puntos fuera de esos límites se marcan individualmente como posibles **valores atípicos** (*outliers*). Es especialmente útil para **comparar grupos**:
+
+```{r}
+#| label: boxplot
+encuesta |>
+  ggplot(aes(x = transporte, y = tiempo, fill = transporte)) +
+  geom_boxplot(alpha = 0.4, outlier.color = "firebrick") +
+  geom_jitter(width = 0.15, size = 0.8, alpha = 0.5) +
+  guides(fill = "none") +
+  labs(x = NULL, y = "Tiempo de desplazamiento (min)")
+```
+
+**Función de distribución empírica.** $\hat F_n(x) = \frac{1}{n}\#\{i : x_i \le x\}$. Por el Teorema de Glivenko-Cantelli (Lección 1) converge uniformemente a la función de distribución poblacional $F$; es también la base del bootstrap no paramétrico (Lección 4):
+
+```{r}
+#| label: ecdf
+#| fig-height: 3.5
+encuesta |>
+  ggplot(aes(x = tiempo, color = trabaja)) +
+  stat_ecdf(linewidth = 0.8) +
+  labs(x = "Tiempo de desplazamiento (min)", y = expression(hat(F)[n](x)), color = "¿Trabaja?")
+```
+
+# Relación entre dos variables cuantitativas
+
+El gráfico natural es el **diagrama de dispersión**. Numéricamente, la relación **lineal** se mide con la covarianza y el coeficiente de correlación de Pearson:
+$$
+s_{xy} = \frac{1}{n-1}\sum_{i=1}^n (x_i-\bar x)(y_i - \bar y), \qquad r = \frac{s_{xy}}{s_x\, s_y}\in[-1,1].
+$$
+El coeficiente de **Spearman** es la correlación de Pearson calculada sobre los rangos; mide relación **monótona** y es robusto frente a atípicos.
+
+```{r}
+#| label: dispersion
+encuesta |>
+  ggplot(aes(x = horas, y = nota, color = trabaja)) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(x = "Horas de estudio semanales", y = "Nota final", color = "¿Trabaja?")
+
+encuesta |>
+  summarise(pearson = cor(horas, nota, use = "complete.obs"),
+            spearman = cor(horas, nota, use = "complete.obs", method = "spearman"))
+```
+
+::: callout-important
+Correlación no implica causalidad. Además, $r \approx 0$ sólo indica ausencia de relación **lineal**: puede haber una relación no lineal muy fuerte. Representa siempre los datos antes de calcular $r$.
+:::
+
+# Ejercicios
+
+Para los ejercicios utilizaremos el conjunto de datos `penguins` del paquete `palmerpenguins`, con medidas de 344 pingüinos de tres especies de la península Antártica, recogidos entre 2007 y 2009.
+
+```{r}
+#| label: penguins
+glimpse(penguins)
+```
+
+**Ejercicio 1.** Clasifica cada variable de `penguins` según su tipo (nominal, ordinal, discreta, continua). ¿Cuántos datos faltantes hay en cada variable? Crea un conjunto `pinguinos` sin las filas que tienen el sexo faltante y con la masa corporal expresada en kg.
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+`species`, `island` y `sex` son nominales; `year` puede tratarse como discreta (o como categórica, pues sólo toma 3 valores); las medidas en mm y la masa son continuas (aunque se registran redondeadas).
+
+```{r}
+#| label: sol-1
+penguins |> summarise(across(everything(), ~ sum(is.na(.x))))
+pinguinos <- penguins |>
+  filter(!is.na(sex)) |>
+  mutate(body_mass_kg = body_mass_g / 1000)
+nrow(pinguinos)
+```
+:::
+:::
+
+**Ejercicio 2.** Construye la tabla de contingencia de especie por isla con frecuencias absolutas y totales, y otra con los porcentajes de cada especie dentro de cada isla. Preséntala con `flextable`. ¿Qué especie aparece en las tres islas?
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-2
+pinguinos |> tabyl(species, island) |> adorn_totals(c("row", "col"))
+
+pinguinos |>
+  tabyl(island, species) |>
+  adorn_percentages("row") |>
+  adorn_pct_formatting(digits = 1) |>
+  adorn_ns() |>
+  flextable() |>
+  set_header_labels(island = "Isla") |>
+  theme_box() |>
+  autofit()
+```
+Sólo la especie Adelie aparece en las tres islas; Gentoo vive únicamente en Biscoe y Chinstrap en Dream.
+:::
+:::
+
+**Ejercicio 3.** Para la masa corporal calcula, por especie y sexo: tamaño de muestra, media, mediana, desviación típica, rango intercuartílico, coeficiente de variación y coeficiente de asimetría. Presenta el resultado en una tabla con `flextable`, con dos decimales.
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-3
+pinguinos |>
+  group_by(species, sex) |>
+  summarise(n = n(), media = mean(body_mass_kg), mediana = median(body_mass_kg),
+            sd = sd(body_mass_kg), RI = IQR(body_mass_kg), CV = sd / media,
+            asim = asimetria(body_mass_kg), .groups = "drop") |>
+  flextable() |>
+  set_header_labels(species = "Especie", sex = "Sexo", sd = "D.T.", asim = "Asimetría") |>
+  colformat_double(digits = 2) |>
+  merge_v(j = "species") |>
+  theme_box() |>
+  autofit()
+```
+:::
+:::
+
+**Ejercicio 4.** Dibuja un histograma de la longitud de la aleta (`flipper_length_mm`) para todos los pingüinos. ¿Qué forma tiene? Repite el histograma separando por especie (usa `fill = species` y `position = "identity"` con transparencia, o bien `facet_wrap(~ species)`). ¿Cómo explicas la forma del primer histograma?
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-4
+pinguinos |>
+  ggplot(aes(x = flipper_length_mm)) +
+  geom_histogram(binwidth = 3, fill = "steelblue", color = "white")
+
+pinguinos |>
+  ggplot(aes(x = flipper_length_mm, fill = species)) +
+  geom_histogram(binwidth = 3, color = "white", alpha = 0.6, position = "identity")
+```
+El primer histograma es **bimodal**: es una mezcla de poblaciones distintas. Adelie y Chinstrap tienen aletas de longitud parecida (moda en torno a 190 mm) y Gentoo las tiene claramente más largas (en torno a 217 mm). Una distribución multimodal suele indicar que hay una variable de agrupación que no se ha tenido en cuenta.
+:::
+:::
+
+**Ejercicio 5.** Representa la relación entre longitud (`bill_length_mm`) y profundidad del pico (`bill_depth_mm`). Calcula el coeficiente de correlación de Pearson con todos los datos y después por especie. ¿Qué observas? (Este fenómeno se conoce como **paradoja de Simpson**.)
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-5
+pinguinos |>
+  ggplot(aes(x = bill_length_mm, y = bill_depth_mm)) +
+  geom_point(aes(color = species)) +
+  geom_smooth(method = "lm", se = FALSE, color = "black", linetype = 2) +
+  geom_smooth(aes(color = species), method = "lm", se = FALSE)
+
+pinguinos |> summarise(r = cor(bill_length_mm, bill_depth_mm))
+pinguinos |> group_by(species) |> summarise(r = cor(bill_length_mm, bill_depth_mm))
+```
+Con todos los datos juntos la correlación es **negativa**, pero dentro de cada especie es claramente **positiva**. La especie está asociada con ambas variables (Gentoo tiene picos largos y estrechos) e invierte el signo de la relación global. Es un ejemplo de la importancia de las variables de confusión, que volveremos a encontrar en el modelo lineal (Práctica 3).
+:::
+:::
+
+**Ejercicio 6.** Compara mediante diagramas de caja la masa corporal de machos y hembras dentro de cada especie. Añade los puntos individuales. ¿Hay valores atípicos? Dibuja también las funciones de distribución empíricas de la masa de las hembras de las tres especies en un mismo gráfico.
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-6
+pinguinos |>
+  ggplot(aes(x = species, y = body_mass_kg, fill = sex)) +
+  geom_boxplot(alpha = 0.4, outlier.shape = NA) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.15), size = 0.8) +
+  labs(x = "Especie", y = "Masa corporal (kg)", fill = "Sexo")
+
+pinguinos |>
+  filter(sex == "female") |>
+  ggplot(aes(x = body_mass_kg, color = species)) +
+  stat_ecdf(linewidth = 0.8)
+```
+En todas las especies los machos pesan más que las hembras. Los Gentoo son claramente los más pesados. Los atípicos, si aparecen, son muy pocos (el gráfico con los puntos superpuestos permite verlo). La $\hat F_n$ de las hembras Gentoo está desplazada a la derecha respecto de las otras dos, que son casi indistinguibles.
+:::
+:::
+
+**Ejercicio 7 (para casa).** Vuelve a la encuesta de estudiantes. Construye una tabla de calidad (con `flextable`) en la que, para cada grupo de la asignatura, aparezcan: número de estudiantes, porcentaje de mujeres, porcentaje que trabaja, media (D.T.) de horas de estudio, mediana [$Q_1$; $Q_3$] de la nota, y porcentaje de aprobados. Este tipo de tabla ("Tabla 1") aparece en casi todos los artículos científicos.
+
+::: {.content-visible when-meta="soluciones"}
+::: {.callout-tip collapse="true" title="Solución"}
+```{r}
+#| label: sol-7
+encuesta |>
+  group_by(grupo) |>
+  summarise(
+    n = n(),
+    `Mujeres (%)` = sprintf("%.1f", 100 * mean(sexo == "Mujer")),
+    `Trabaja (%)` = sprintf("%.1f", 100 * mean(trabaja == "Sí")),
+    `Horas de estudio, media (D.T.)` = sprintf("%.1f (%.1f)", mean(horas, na.rm = TRUE),
+                                               sd(horas, na.rm = TRUE)),
+    `Nota, mediana [Q1; Q3]` = sprintf("%.1f [%.1f; %.1f]", median(nota, na.rm = TRUE),
+                                       quantile(nota, 0.25, na.rm = TRUE),
+                                       quantile(nota, 0.75, na.rm = TRUE)),
+    `Aprobados (%)` = sprintf("%.1f", 100 * mean(aprobado == "Sí", na.rm = TRUE))
+  ) |>
+  rename(Grupo = grupo) |>
+  flextable() |>
+  theme_vanilla() |>
+  align(align = "center", part = "all") |>
+  set_caption("Características de los estudiantes por grupo") |>
+  autofit()
+```
+:::
+:::
